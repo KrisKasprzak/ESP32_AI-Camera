@@ -52,7 +52,7 @@
 #include "board_config.h"             // select the camera model in board_config.h
 
 // ESP_WEBCAM_VERSION major.minor
-#define ESP_WEBCAM_VERSION 1.02
+#define ESP_WEBCAM_VERSION 1.03
 
 // ===========================
 // User settings: enter your data here
