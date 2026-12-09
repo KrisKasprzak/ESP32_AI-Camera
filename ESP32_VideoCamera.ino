@@ -1141,10 +1141,14 @@ bool startupMenu() {
   }
 }
 
-// Try to join a network (15 s timeout), showing progress on the splash screen.
+// Try to join a network (30 s timeout), showing progress on the splash screen.
 // On failure, error describes why.
+// Phone hotspots (iPhone in particular) are slow: the hotspot can stop advertising when no
+// one is connected and its DHCP server can take several seconds, so allow plenty of time and
+// restart the attempt every few seconds if the network wasn't found or the join failed.
 bool connectWiFi(const char *ssid, const char *pass, char *error, size_t errorSize) {
-  const unsigned long TIMEOUT_MS = 15000;
+  const unsigned long TIMEOUT_MS = 30000;
+  const unsigned long RETRY_MS = 8000;
   drawSplash();
   splashStatus("Connecting to WiFi...", COL_TEXT, ssid);
   const int bx = 60, bw = tft.width() - 120, by = 226;
@@ -1153,15 +1157,30 @@ bool connectWiFi(const char *ssid, const char *pass, char *error, size_t errorSi
   WiFi.disconnect(true);
   delay(100);
   WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid, pass);
   WiFi.setSleep(false);
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);  // check every channel, not just the first match
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+  WiFi.begin(ssid, pass);
   Serial.printf("WiFi connecting to %s", ssid);
 
   unsigned long t0 = millis();
+  unsigned long lastBegin = t0;
+  wl_status_t worst = WL_IDLE_STATUS;  // most telling failure seen, for the error message
   while (millis() - t0 < TIMEOUT_MS) {
-    if (WiFi.status() == WL_CONNECTED) {
-      Serial.println(" connected");
+    wl_status_t st = WiFi.status();
+    if (st == WL_CONNECTED) {
+      Serial.printf(" connected, IP %s\n", WiFi.localIP().toString().c_str());
       return true;
+    }
+    if (st == WL_CONNECT_FAILED) worst = WL_CONNECT_FAILED;
+    else if (st == WL_NO_SSID_AVAIL && worst != WL_CONNECT_FAILED) worst = WL_NO_SSID_AVAIL;
+    if ((st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED || st == WL_DISCONNECTED)
+        && millis() - lastBegin >= RETRY_MS) {
+      Serial.print(" retry");
+      WiFi.disconnect();
+      delay(100);
+      WiFi.begin(ssid, pass);
+      lastBegin = millis();
     }
     int left = bw - bw * (millis() - t0) / TIMEOUT_MS;
     tft.fillRect(bx + left, by, bw - left, 4, COL_BG);
@@ -1169,8 +1188,10 @@ bool connectWiFi(const char *ssid, const char *pass, char *error, size_t errorSi
   }
 
   wl_status_t st = WiFi.status();
+  if (st == WL_IDLE_STATUS || st == WL_DISCONNECTED) st = worst;
   if (st == WL_NO_SSID_AVAIL) {
-    strlcpy(error, "Network not found", errorSize);
+    // ESP32 is 2.4 GHz only; newer iPhones use 5 GHz unless Maximize Compatibility is on
+    strlcpy(error, "Not found (needs 2.4 GHz)", errorSize);
   } else if (st == WL_CONNECT_FAILED) {
     strlcpy(error, "Wrong password?", errorSize);
   } else {
@@ -1179,14 +1200,17 @@ bool connectWiFi(const char *ssid, const char *pass, char *error, size_t errorSi
   Serial.printf(" failed: %s\n", error);
   WiFi.disconnect(true);
   return false;
-}
+};
+
+
 
 // Scan, drop hidden networks and duplicates (keep the strongest), sort strongest first
 int scanNetworks(WiFiNet *nets) {
   WiFi.disconnect(true);
   delay(100);
   WiFi.mode(WIFI_STA);
-  int n = WiFi.scanNetworks();
+  // Longer listen time per channel so slow responders (phone hotspots) are not missed
+  int n = WiFi.scanNetworks(false, false, false, 500);
   int count = 0;
   for (int i = 0; i < n; i++) {
     char s[SSID_LEN];
